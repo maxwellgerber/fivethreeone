@@ -175,6 +175,9 @@ async function oidcCallback(request: Request, env: Env, cfg: OidcSettings, url: 
   };
   const opError = url.searchParams.get('error');
   if (opError) return fail(`The sign-in provider said: ${opError}${url.searchParams.get('error_description') ? ` (${url.searchParams.get('error_description')})` : ''}.`);
+  // RFC 9207: when the OP names itself in the response, it must be the issuer we sent the user to.
+  const respIss = url.searchParams.get('iss');
+  if (respIss !== null && respIss !== cfg.issuer) return fail('Sign-in response came from an unexpected issuer.');
   const tx = await openTx(env, getCookie(request, TX_COOKIE));
   if (!tx) return fail('That sign-in attempt expired or started in another browser. Try again.');
   const state = url.searchParams.get('state') ?? '';
