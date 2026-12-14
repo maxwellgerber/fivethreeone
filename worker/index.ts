@@ -4,7 +4,7 @@
 // otherwise a single username/password from env vars. Either way the result is the same
 // signed session cookie carrying the local user name, which is also the KV sync key.
 
-import { authorizeUrl, discover, exchangeCode, loadClientKey, localUser, parseUsers, pkceChallenge, randomToken, verifyIdToken, type ClientKey, type OidcSettings } from './oidc';
+import { authorizeUrl, discover, endSessionUrl, exchangeCode, loadClientKey, localUser, parseUsers, pkceChallenge, randomToken, verifyIdToken, type ClientKey, type OidcSettings } from './oidc';
 
 interface KVNamespace {
   get(key: string, type: 'text'): Promise<string | null>;
@@ -34,6 +34,8 @@ interface Env {
 const COOKIE = 'fto_session';
 const TX_COOKIE = 'fto_oidc';
 const TX_MAX_AGE = 600;
+/** The ID token, kept only for id_token_hint at logout: HttpOnly and sent to /logout alone. */
+const IDT_COOKIE = 'fto_idt';
 
 const enc = new TextEncoder();
 
@@ -152,6 +154,26 @@ async function openTx(env: Env, raw: string | undefined): Promise<OidcTx | null>
   }
 }
 
+function idtAttrs(cookieAttrs: string): string {
+  return cookieAttrs.replace('Path=/;', 'Path=/logout;');
+}
+
+/** Clear our cookies, then end the OP session too, or the next /login is silently signed straight back in. */
+async function oidcLogout(request: Request, env: Env, cfg: OidcSettings, url: URL, cookieAttrs: string): Promise<Response> {
+  const headers = new Headers({ 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', `${COOKIE}=; Max-Age=0; ${cookieAttrs}`);
+  headers.append('Set-Cookie', `${IDT_COOKIE}=; Max-Age=0; ${idtAttrs(cookieAttrs)}`);
+  let location = '/signed-out';
+  try {
+    const disco = await discover(fetch, cfg.issuer);
+    location = endSessionUrl(disco, cfg, getCookie(request, IDT_COOKIE), `${url.origin}/signed-out`, randomToken(16)) ?? location;
+  } catch (e) {
+    console.error('oidc logout: discovery failed, signing out locally only', e);
+  }
+  headers.set('Location', location);
+  return new Response(null, { status: 303, headers });
+}
+
 function redirectUri(url: URL): string {
   return `${url.origin}/auth/callback`;
 }
@@ -186,9 +208,10 @@ async function oidcCallback(request: Request, env: Env, cfg: OidcSettings, url: 
   if (!code) return fail('The sign-in provider returned no code.');
 
   let sub: string;
+  let idToken: string;
   try {
     const disco = await discover(fetch, cfg.issuer);
-    const idToken = await exchangeCode(fetch, disco, cfg, code, redirectUri(url), tx.verifier);
+    idToken = await exchangeCode(fetch, disco, cfg, code, redirectUri(url), tx.verifier);
     const claims = await verifyIdToken(idToken, { issuer: cfg.issuer, clientId: cfg.clientId, nonce: tx.nonce, jwksUri: disco.jwks_uri, fetch });
     sub = claims.sub;
   } catch (e) {
@@ -204,6 +227,7 @@ async function oidcCallback(request: Request, env: Env, cfg: OidcSettings, url: 
   const days = Number(env.SESSION_DAYS ?? '30');
   const headers = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', `${COOKIE}=${await makeSession(env, user)}; Max-Age=${days * 86400}; ${cookieAttrs}`);
+  headers.append('Set-Cookie', `${IDT_COOKIE}=${idToken}; Max-Age=${days * 86400}; ${idtAttrs(cookieAttrs)}`);
   headers.append('Set-Cookie', clearTx);
   return new Response(null, { status: 303, headers });
 }
@@ -292,7 +316,7 @@ button{min-height:52px;border:0;border-radius:10px;background:#4d8be6;color:#0d1
   return new Response(html, { status: error ? 401 : 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
-function authErrorPage(message: string, status: number): Response {
+function authErrorPage(message: string, status: number, action = 'Try again'): Response {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Sign in · Five Three One</title>
@@ -309,7 +333,7 @@ a{display:flex;align-items:center;justify-content:center;min-height:52px;border-
 <main>
   <h1>Five Three One</h1>
   <p>${escapeHtml(message)}</p>
-  <a href="/login">Try again</a>
+  <a href="/login">${escapeHtml(action)}</a>
 </main></body></html>`;
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
@@ -351,7 +375,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
       return oidcCallback(request, env, oidc, url, cookieAttrs);
     }
+    if (url.pathname === '/logout') return oidcLogout(request, env, oidc, url, cookieAttrs);
   }
+  if (url.pathname === '/signed-out') return authErrorPage('You are signed out.', 200, 'Sign in');
 
   if (url.pathname === '/login') {
     if (request.method === 'GET') return loginPage();

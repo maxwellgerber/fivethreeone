@@ -7,6 +7,7 @@ import {
   clearCaches,
   clientAssertion,
   discover,
+  endSessionUrl,
   exchangeCode,
   loadClientKey,
   localUser,
@@ -234,4 +235,17 @@ test('localUser: mapped names win, open sign-up derives a prefixed name, closed 
   assert.match(hashed!, /^oidc-h-[A-Za-z0-9_-]{43}$/);
   assert.equal(hashed, await localUser(users, true, 'auth0|user.with.dots'));
   assert.throws(() => parseUsers('x=oidc-sneaky'), /reserved/);
+});
+
+test('end-session URL carries id_token_hint, client_id, post-logout redirect', () => {
+  const s: OidcSettings = { issuer: ISSUER, clientId: CLIENT, scopes: 'openid', users: new Map() };
+  const d: Discovery = { issuer: ISSUER, authorization_endpoint: '', token_endpoint: '', jwks_uri: '', end_session_endpoint: `${ISSUER}/oauth2/logout` };
+  const u = new URL(endSessionUrl(d, s, 'the.id.token', 'https://app/signed-out', 'st')!);
+  assert.equal(u.origin + u.pathname, `${ISSUER}/oauth2/logout`);
+  assert.equal(u.searchParams.get('id_token_hint'), 'the.id.token');
+  assert.equal(u.searchParams.get('client_id'), CLIENT);
+  assert.equal(u.searchParams.get('post_logout_redirect_uri'), 'https://app/signed-out');
+  assert.equal(u.searchParams.get('state'), 'st');
+  assert.equal(new URL(endSessionUrl(d, s, undefined, 'https://app/signed-out', 'st')!).searchParams.has('id_token_hint'), false);
+  assert.equal(endSessionUrl({ ...d, end_session_endpoint: undefined }, s, 'x', 'y', 'z'), null);
 });

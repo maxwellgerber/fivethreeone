@@ -12,7 +12,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
   if (e.request.method !== 'GET') return;
-  if (/^\/(login|logout|whoami)$/.test(url.pathname) || url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
+  if (/^\/(login|logout|signed-out|whoami)$/.test(url.pathname) || url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
   e.respondWith(
     fetch(e.request).then((res) => {
       if (res.ok && res.type === 'basic') {

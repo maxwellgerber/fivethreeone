@@ -200,6 +200,18 @@ export async function clientAssertion(k: ClientKey, clientId: string, audience: 
   return `${h}.${p}.${b64url(sig)}`;
 }
 
+// ---- RP-initiated logout (OpenID Connect RP-Initiated Logout 1.0) ---------------
+
+export function endSessionUrl(d: Discovery, s: OidcSettings, idTokenHint: string | undefined, postLogoutRedirectUri: string, state: string): string | null {
+  if (!d.end_session_endpoint) return null;
+  const u = new URL(d.end_session_endpoint);
+  if (idTokenHint) u.searchParams.set('id_token_hint', idTokenHint);
+  u.searchParams.set('client_id', s.clientId);
+  u.searchParams.set('post_logout_redirect_uri', postLogoutRedirectUri);
+  u.searchParams.set('state', state);
+  return u.toString();
+}
+
 // ---- Token request -------------------------------------------------------------
 
 export function tokenAuthMethod(d: Discovery, s: OidcSettings): 'private_key_jwt' | 'client_secret_basic' | 'client_secret_post' | 'none' {
