@@ -164,11 +164,18 @@ async function oidcLogout(request: Request, env: Env, cfg: OidcSettings, url: UR
   headers.append('Set-Cookie', `${COOKIE}=; Max-Age=0; ${cookieAttrs}`);
   headers.append('Set-Cookie', `${IDT_COOKIE}=; Max-Age=0; ${idtAttrs(cookieAttrs)}`);
   let location = '/signed-out';
-  try {
-    const disco = await discover(fetch, cfg.issuer);
-    location = endSessionUrl(disco, cfg, getCookie(request, IDT_COOKIE), `${url.origin}/signed-out`, randomToken(16)) ?? location;
-  } catch (e) {
-    console.error('oidc logout: discovery failed, signing out locally only', e);
+  const idToken = getCookie(request, IDT_COOKIE);
+  // OPs may refuse logout without id_token_hint (sessions from before it was kept have none):
+  // sign out here only, rather than land on the OP's error page.
+  if (idToken) {
+    try {
+      const disco = await discover(fetch, cfg.issuer);
+      location = endSessionUrl(disco, cfg, idToken, `${url.origin}/signed-out`, randomToken(16)) ?? location;
+    } catch (e) {
+      console.error('oidc logout: discovery failed, signing out locally only', e);
+    }
+  } else {
+    location = '/signed-out?local=1';
   }
   headers.set('Location', location);
   return new Response(null, { status: 303, headers });
@@ -377,7 +384,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
     }
     if (url.pathname === '/logout') return oidcLogout(request, env, oidc, url, cookieAttrs);
   }
-  if (url.pathname === '/signed-out') return authErrorPage('You are signed out.', 200, 'Sign in');
+  if (url.pathname === '/signed-out') {
+    const msg = url.searchParams.has('local')
+      ? 'You are signed out of Five Three One. Your sign-in provider may still remember you, so the next sign-in can be automatic.'
+      : 'You are signed out.';
+    return authErrorPage(msg, 200, 'Sign in');
+  }
 
   if (url.pathname === '/login') {
     if (request.method === 'GET') return loginPage();
