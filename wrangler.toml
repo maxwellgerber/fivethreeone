@@ -27,7 +27,7 @@ OIDC_ISSUER = "https://chrome-tree-9913.customers.us1.twilio.dev"   # exact, as 
 OIDC_CLIENT_ID = "ciam_client_01m9v7p3dkfckrjgd6qrj5pn50"
 # sub -> local user, comma-separated; the KV sync key is state:<local user>.
 # Empty = nobody yet; a refused sign-in shows its sub.
-OIDC_USERS = ""
+OIDC_USERS = "ciam_user_01m9v887snf4zacxt8f6rkn1wb=maxwell"
 # OIDC_SCOPES = "openid"                          # default
 # Client authentication, one of (both secrets):
 #   OIDC_CLIENT_PRIVATE_JWK  EC P-256 private JWK; enables private_key_jwt and /.well-known/jwks.json
