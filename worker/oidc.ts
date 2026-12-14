@@ -61,6 +61,22 @@ export async function pkceChallenge(verifier: string): Promise<string> {
   return b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
 }
 
+/** Local names for subjects not in OIDC_USERS start with this, so they can never collide with a mapped name. */
+export const OPEN_PREFIX = 'oidc-';
+
+/**
+ * Local user name for a subject: its OIDC_USERS mapping, else (with open sign-up) a name derived
+ * from the sub, else null. The name is the KV key (`state:<name>`) and sits in the session cookie,
+ * so it is limited to [A-Za-z0-9_-]; other subs are hashed.
+ */
+export async function localUser(users: Map<string, string>, openSignup: boolean, sub: string): Promise<string | null> {
+  const mapped = users.get(sub);
+  if (mapped) return mapped;
+  if (!openSignup) return null;
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(sub)) return OPEN_PREFIX + sub;
+  return `${OPEN_PREFIX}h-${b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(sub))))}`;
+}
+
 /** "subA=maxwell, subB=maxwell" -> Map. Subjects may contain '=' only before the last one. */
 export function parseUsers(raw: string | undefined): Map<string, string> {
   const out = new Map<string, string>();
@@ -72,6 +88,7 @@ export function parseUsers(raw: string | undefined): Map<string, string> {
     const sub = p.slice(0, i).trim();
     const user = p.slice(i + 1).trim();
     if (!/^[A-Za-z0-9_-]+$/.test(user)) throw new Error(`OIDC_USERS local user "${user}" must be [A-Za-z0-9_-]`);
+    if (user.startsWith(OPEN_PREFIX)) throw new Error(`OIDC_USERS local user "${user}" must not start with "${OPEN_PREFIX}" (reserved for open sign-up)`);
     out.set(sub, user);
   }
   return out;

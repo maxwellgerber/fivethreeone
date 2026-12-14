@@ -3,8 +3,8 @@ import { LIFTS, LIFT_NAMES, foreverPhases, phaseLabel, simplePhases, positionFro
 import { sortWorkouts } from '../merge.ts';
 import { parseNotes } from '../notesImport.ts';
 import { bestE1rmPerLift } from '../stats.ts';
-import { exportJson, freshState, importJson } from '../store.ts';
-import { syncNow } from '../sync.ts';
+import { clearLocalData, exportJson, flushSave, freshState, importJson } from '../store.ts';
+import { syncNow, syncStatus } from '../sync.ts';
 import { fmtW, shareOrDownload, timeAgo } from '../format.ts';
 import { useSheet } from '../app/sheet.tsx';
 import { useStore } from '../app/store.tsx';
@@ -302,6 +302,22 @@ function DataCard() {
     );
   };
 
+  // Data on this device belongs to the signed-in account: push everything, then forget it
+  // locally, so whoever signs in next on this phone starts from their own account.
+  const signOut = async () => {
+    await flushSave();
+    await syncNow();
+    // A sync already in flight may predate the flush; the queued follow-up carries it.
+    if (syncStatus().dirty) await syncNow();
+    const s = syncStatus();
+    if (s.dirty || s.phase === 'offline' || s.phase === 'error') {
+      toast('Not signed out: changes on this phone have not synced yet. Try again when online.');
+      return;
+    }
+    await clearLocalData();
+    location.href = '/logout';
+  };
+
   return (
     <div className="card">
       <h3>Your data</h3>
@@ -314,7 +330,7 @@ function DataCard() {
       </div>
       <input type="file" ref={fileRef} accept="application/json,.json" hidden onChange={() => void onFile()} />
       <div className="row wrap mt">
-        {synced && <button type="button" className="btn ghost small" onClick={() => { location.href = '/logout'; }}>Sign out</button>}
+        {synced && <button type="button" className="btn ghost small" onClick={() => void signOut()}>Sign out</button>}
         <button type="button" className="btn ghost danger small" onClick={() => sheet.open(<EraseSheet />)}>Erase everything</button>
       </div>
     </div>

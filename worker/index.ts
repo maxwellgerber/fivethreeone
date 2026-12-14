@@ -4,7 +4,7 @@
 // otherwise a single username/password from env vars. Either way the result is the same
 // signed session cookie carrying the local user name, which is also the KV sync key.
 
-import { authorizeUrl, discover, exchangeCode, loadClientKey, parseUsers, pkceChallenge, randomToken, verifyIdToken, type ClientKey, type OidcSettings } from './oidc';
+import { authorizeUrl, discover, exchangeCode, loadClientKey, localUser, parseUsers, pkceChallenge, randomToken, verifyIdToken, type ClientKey, type OidcSettings } from './oidc';
 
 interface KVNamespace {
   get(key: string, type: 'text'): Promise<string | null>;
@@ -27,6 +27,8 @@ interface Env {
   OIDC_SCOPES?: string;
   /** Comma-separated `sub=localuser` pairs; only these subjects may sign in. */
   OIDC_USERS?: string;
+  /** "true": anyone the OP authenticates gets their own account (KV key state:oidc-<sub>). */
+  OIDC_OPEN_SIGNUP?: string;
 }
 
 const COOKIE = 'fto_session';
@@ -193,11 +195,12 @@ async function oidcCallback(request: Request, env: Env, cfg: OidcSettings, url: 
     console.error('oidc callback', e);
     return fail(`Sign-in failed: ${(e as Error).message}`, 502);
   }
-  const user = cfg.users.get(sub);
+  const user = await localUser(cfg.users, env.OIDC_OPEN_SIGNUP === 'true', sub);
   if (!user) {
     console.warn('oidc: subject not in OIDC_USERS', sub);
     return fail(`This account (sub ${sub}) is not allowed to use Five Three One.`, 403);
   }
+  console.log('oidc: signed in', sub, '->', user);
   const days = Number(env.SESSION_DAYS ?? '30');
   const headers = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
   headers.append('Set-Cookie', `${COOKIE}=${await makeSession(env, user)}; Max-Age=${days * 86400}; ${cookieAttrs}`);

@@ -42,12 +42,12 @@ npm install          # react, esbuild, typescript, wrangler
 npm test             # engine, importer and sync-merge tests (node --test)
 npm run typecheck    # app + worker
 npm run build        # -> dist/
-npm run build:deploy # embeds public-history.json (what CI deploys)
+npm run build:deploy # embeds public-history.json (no longer deployed: it would seed every new account)
 npm run build:seeded # same, plus dist/single.html for previews
 npm run serve        # preview on http://localhost:3000
 ```
 
-History in `public-history.json` is embedded by the deploy build and folded into each device's state on first load (by workout id, skipping anything you have since deleted), then synced like any other change. `tools/import-notes.ts` converts a notes file to that JSON:
+History in `public-history.json` was embedded by the deploy build and folded into each device's state on first load (by workout id, skipping anything you have since deleted), then synced like any other change. It is now in the `maxwell` account, and CI deploys the plain build so new accounts start empty; `build:deploy` / `build:seeded` still embed it for previews. `tools/import-notes.ts` converts a notes file to that JSON:
 
 ```
 npm run import-notes -- notes.txt public-history.json
@@ -70,7 +70,7 @@ Until both secrets exist the deployed Worker answers every request with a plain-
 
 ### Sign in with OpenID Connect
 
-`worker/oidc.ts` is a dependency-free relying party: authorization code flow with PKCE (S256), `state` and `nonce` in a 10-minute signed cookie, endpoints from the issuer's discovery document, and ID tokens verified against the issuer's JWKS (RS/PS/ES/EdDSA; `none` and HS* refused; `iss`, `aud`/`azp`, `exp`, `nonce` checked). Only subjects listed in `OIDC_USERS` get a session, and each maps to a local user name, so the KV sync key (`state:maxwell`) doesn't depend on the provider.
+`worker/oidc.ts` is a dependency-free relying party: authorization code flow with PKCE (S256), `state` and `nonce` in a 10-minute signed cookie, endpoints from the issuer's discovery document, and ID tokens verified against the issuer's JWKS (RS/PS/ES/EdDSA; `none` and HS* refused; `iss`, `aud`/`azp`, `exp`, `nonce` checked). Subjects listed in `OIDC_USERS` map to a local user name, so the KV sync key (`state:maxwell`) doesn't depend on the provider. With `OIDC_OPEN_SIGNUP = "true"` anyone else the provider signs in gets their own empty account keyed `state:oidc-<sub>` (the `oidc-` prefix is reserved, so an unlisted sub can never land on a mapped account); without it they are refused. Sign out (Program → Your data) pushes pending changes, then clears this device's copy, so the next person to sign in on the same phone starts from their own account.
 
 Register the client at your provider with:
 

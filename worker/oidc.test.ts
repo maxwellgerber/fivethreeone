@@ -9,6 +9,7 @@ import {
   discover,
   exchangeCode,
   loadClientKey,
+  localUser,
   parseUsers,
   pkceChallenge,
   tokenAuthMethod,
@@ -218,4 +219,19 @@ test('refetches JWKS once when the OP rotates a key under the same kid', async (
   const c = await verifyIdToken(await rotated.sign(claims()), opts(rotated.fetch));
   assert.equal(c.sub, 'user-123');
   assert.equal(rotated.requests.filter((r) => r.url.endsWith('/jwks')).length, 1);
+});
+
+test('localUser: mapped names win, open sign-up derives a prefixed name, closed refuses', async () => {
+  const users = parseUsers('ciam_user_abc=maxwell');
+  assert.equal(await localUser(users, false, 'ciam_user_abc'), 'maxwell');
+  assert.equal(await localUser(users, true, 'ciam_user_abc'), 'maxwell');
+  assert.equal(await localUser(users, false, 'ciam_user_wife'), null);
+  assert.equal(await localUser(users, true, 'ciam_user_wife'), 'oidc-ciam_user_wife');
+  // A sub that looks like a mapped name still can't land on that name's data.
+  assert.equal(await localUser(users, true, 'maxwell'), 'oidc-maxwell');
+  // Subs with dots, pipes etc. are hashed into a cookie- and key-safe name.
+  const hashed = await localUser(users, true, 'auth0|user.with.dots');
+  assert.match(hashed!, /^oidc-h-[A-Za-z0-9_-]{43}$/);
+  assert.equal(hashed, await localUser(users, true, 'auth0|user.with.dots'));
+  assert.throws(() => parseUsers('x=oidc-sneaky'), /reserved/);
 });

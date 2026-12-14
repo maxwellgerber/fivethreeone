@@ -168,6 +168,7 @@ export function noteState(state: AppState): void {
 }
 
 let pending: number | null = null;
+let pendingState: AppState | null = null;
 export function saveState(state: AppState): void {
   const key = metaKey(state);
   if (key !== lastMetaKey) {
@@ -175,10 +176,48 @@ export function saveState(state: AppState): void {
     lastMetaKey = key;
   }
   if (pending !== null) clearTimeout(pending);
-  pending = window.setTimeout(() => {
-    pending = null;
-    void idbSet(KEY, state).then(() => markDirty());
-  }, 150);
+  pendingState = state;
+  pending = window.setTimeout(() => void flushSave(), 150);
+}
+
+/** Write a debounced save now (before a sync that must include it). */
+export async function flushSave(): Promise<void> {
+  if (pending !== null) clearTimeout(pending);
+  pending = null;
+  const state = pendingState;
+  pendingState = null;
+  if (state) {
+    await idbSet(KEY, state);
+    markDirty();
+  }
+}
+
+async function idbDelete(key: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    /* fall through to localStorage */
+  }
+  try {
+    localStorage.removeItem(`${DB_NAME}:${key}`);
+  } catch {
+    /* unavailable */
+  }
+}
+
+/** Forget this device's copy of the account (used on sign-out, after a successful sync). */
+export async function clearLocalData(): Promise<void> {
+  if (pending !== null) clearTimeout(pending);
+  pending = null;
+  pendingState = null;
+  await idbDelete(KEY);
+  await idbDelete(SYNC_KEY);
 }
 
 export function exportJson(state: AppState): string {

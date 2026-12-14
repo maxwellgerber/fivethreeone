@@ -40,7 +40,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build:deploy
+      - run: npm run build
       - name: wrangler deploy
         uses: cloudflare/wrangler-action@v4
         with:
