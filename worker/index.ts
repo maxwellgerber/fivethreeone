@@ -112,13 +112,11 @@ function missingConfig(env: Env): string[] {
   if (!env.SESSION_SECRET) out.push('SESSION_SECRET (npx wrangler secret put SESSION_SECRET)');
   if (env.OIDC_ISSUER) {
     if (!env.OIDC_CLIENT_ID) out.push('OIDC_CLIENT_ID (wrangler.toml [vars])');
-    if (!env.OIDC_USERS) out.push('OIDC_USERS (wrangler.toml [vars], e.g. "<your sub>=maxwell")');
-    else {
-      try {
-        parseUsers(env.OIDC_USERS);
-      } catch (e) {
-        out.push(`OIDC_USERS: ${(e as Error).message}`);
-      }
+    // OIDC_USERS may be empty: nobody gets in yet, and the refusal page shows the sub to add.
+    try {
+      parseUsers(env.OIDC_USERS);
+    } catch (e) {
+      out.push(`OIDC_USERS: ${(e as Error).message}`);
     }
   } else {
     if (!env.AUTH_USER) out.push('AUTH_USER (wrangler.toml [vars])');
