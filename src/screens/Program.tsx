@@ -313,7 +313,10 @@ function DataCard() {
         <button type="button" className="btn" onClick={() => sheet.open(<ImportNotesSheet />)}>Import notes</button>
       </div>
       <input type="file" ref={fileRef} accept="application/json,.json" hidden onChange={() => void onFile()} />
-      <div className="mt"><button type="button" className="btn ghost danger small" onClick={() => sheet.open(<EraseSheet />)}>Erase everything</button></div>
+      <div className="row wrap mt">
+        {synced && <button type="button" className="btn ghost small" onClick={() => { location.href = '/logout'; }}>Sign out</button>}
+        <button type="button" className="btn ghost danger small" onClick={() => sheet.open(<EraseSheet />)}>Erase everything</button>
+      </div>
     </div>
   );
 }
