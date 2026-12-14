@@ -32,6 +32,7 @@ src/app/             React shell: store context (commit/replace), sheet, toast, 
 src/components/      Stepper, Field, NumInput
 src/screens/         Today, History, Progress, Program
 worker/index.ts      Cloudflare Worker: login, static assets, /api/state
+worker/oidc.ts       OpenID Connect client: discovery, PKCE, private_key_jwt, ID token verification
 ```
 
 State changes go through `commit(mutator)` from `useStore()`: the mutator runs on a structured clone, the result is persisted (debounced) and queued for sync.
@@ -54,7 +55,7 @@ npm run import-notes -- notes.txt public-history.json
 
 ## Deploy to Cloudflare Workers
 
-The Worker in `worker/index.ts` serves `dist/` as static assets and gates everything behind a login (cookie session, HMAC-signed, 30 days). Credentials are env vars for now; the `/login` route and `checkCredentials()` are the two places to replace when wiring up an OpenID provider.
+The Worker in `worker/index.ts` serves `dist/` as static assets and gates everything behind a login (cookie session, HMAC-signed, 30 days). Sign-in is OpenID Connect when `OIDC_ISSUER` is set, otherwise a single username/password from env vars (below).
 
 ```
 npm install
@@ -66,6 +67,29 @@ npm run deploy                           # builds dist/ then wrangler deploy
 ```
 
 Until both secrets exist the deployed Worker answers every request with a plain-text 503 that names what is missing. Secrets survive redeploys, so this is a one-time step per Worker.
+
+### Sign in with OpenID Connect
+
+`worker/oidc.ts` is a dependency-free relying party: authorization code flow with PKCE (S256), `state` and `nonce` in a 10-minute signed cookie, endpoints from the issuer's discovery document, and ID tokens verified against the issuer's JWKS (RS/PS/ES/EdDSA; `none` and HS* refused; `iss`, `aud`/`azp`, `exp`, `nonce` checked). Only subjects listed in `OIDC_USERS` get a session, and each maps to a local user name, so the KV sync key (`state:maxwell`) doesn't depend on the provider.
+
+Register the client at your provider with:
+
+| Setting | Value |
+| --- | --- |
+| Redirect URI | `https://<host>/auth/callback` (one per host you sign in on) |
+| Grant / response type | `authorization_code` / `code`, PKCE S256 |
+| Token endpoint auth | `private_key_jwt`, ES256 |
+| JWKS URI | `https://<host>/.well-known/jwks.json` |
+
+Then configure the Worker:
+
+```
+node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(k=>crypto.subtle.exportKey('jwk',k.privateKey)).then(j=>console.log(JSON.stringify({...j,key_ops:undefined,ext:undefined,kid:new Date().toISOString().slice(0,10),alg:'ES256'})))" \
+  | npx wrangler secret put OIDC_CLIENT_PRIVATE_JWK
+# wrangler.toml [vars]: OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_USERS = "<your sub>=maxwell"
+```
+
+The client assertion is signed with that key (`iss` = `sub` = client id, `aud` = token endpoint, 60 s). A provider that only does client secrets works too: set `OIDC_CLIENT_SECRET` instead (`client_secret_basic`, or `_post` if that's all discovery lists). With OIDC on, `AUTH_PASS` is no longer read and `/login` redirects straight to the provider. A sign-in from an unlisted subject shows its `sub` on the error page, which is the easiest way to find the value for `OIDC_USERS`.
 
 ### Sync API
 

@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "build:seeded": "node build.mjs --seed --single",
-    "test": "node --experimental-strip-types --test src/*.test.ts",
+    "test": "node --experimental-strip-types --test src/*.test.ts worker/*.test.ts",
     "typecheck": "tsc --noEmit && tsc -p worker",
     "serve": "npx --yes serve dist",
     "import-notes": "node --experimental-strip-types tools/import-notes.ts",

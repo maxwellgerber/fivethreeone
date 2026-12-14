@@ -18,7 +18,15 @@ id = "01bb64f4e8e245bc94204c32e7dc5819"
 [vars]
 AUTH_USER = "maxwell"
 SESSION_DAYS = "30"
-# AUTH_PASS and SESSION_SECRET are secrets:
-#   npx wrangler secret put AUTH_PASS        (maxwell1234 for now)
-#   npx wrangler secret put SESSION_SECRET   (any long random string, e.g. `openssl rand -hex 32`)
-# For local dev they live in .dev.vars (gitignored).
+# SESSION_SECRET is a secret (npx wrangler secret put SESSION_SECRET; any long random
+# string, e.g. `openssl rand -hex 32`). For local dev, secrets live in .dev.vars (gitignored).
+#
+# Sign-in: OpenID Connect when OIDC_ISSUER is set, otherwise the AUTH_USER / AUTH_PASS
+# password (AUTH_PASS is a secret). For OIDC, uncomment and fill in:
+# OIDC_ISSUER = "https://op.example.com"          # exact issuer, as in its discovery document
+# OIDC_CLIENT_ID = "..."
+# OIDC_USERS = "<your sub>=maxwell"               # sub -> local user; the KV sync key is state:<local user>
+# OIDC_SCOPES = "openid"                          # default
+# Client authentication, one of (both secrets):
+#   OIDC_CLIENT_PRIVATE_JWK  EC P-256 private JWK; enables private_key_jwt and /.well-known/jwks.json
+#   OIDC_CLIENT_SECRET       client_secret_basic / client_secret_post

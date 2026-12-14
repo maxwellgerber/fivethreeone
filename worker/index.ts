@@ -1,7 +1,10 @@
 // Cloudflare Worker: serves the built app from ./dist behind a cookie session
 // and stores each user's app state in KV for sync between devices (/api/state).
-// Auth today: a single username/password from env vars. Swap `checkCredentials`
-// and the /login route for an OIDC flow later; everything else stays the same.
+// Auth: OpenID Connect (code flow + PKCE, see ./oidc.ts) when OIDC_ISSUER is set,
+// otherwise a single username/password from env vars. Either way the result is the same
+// signed session cookie carrying the local user name, which is also the KV sync key.
+
+import { authorizeUrl, discover, exchangeCode, loadClientKey, parseUsers, pkceChallenge, randomToken, verifyIdToken, type ClientKey, type OidcSettings } from './oidc';
 
 interface KVNamespace {
   get(key: string, type: 'text'): Promise<string | null>;
@@ -13,12 +16,22 @@ interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   SYNC: KVNamespace;
   AUTH_USER: string;
-  AUTH_PASS: string;
+  AUTH_PASS?: string;
   SESSION_SECRET: string;
   SESSION_DAYS?: string;
+  OIDC_ISSUER?: string;
+  OIDC_CLIENT_ID?: string;
+  OIDC_CLIENT_SECRET?: string;
+  /** EC P-256 private JWK (secret). Enables private_key_jwt and the public /.well-known/jwks.json. */
+  OIDC_CLIENT_PRIVATE_JWK?: string;
+  OIDC_SCOPES?: string;
+  /** Comma-separated `sub=localuser` pairs; only these subjects may sign in. */
+  OIDC_USERS?: string;
 }
 
 const COOKIE = 'fto_session';
+const TX_COOKIE = 'fto_oidc';
+const TX_MAX_AGE = 600;
 
 const enc = new TextEncoder();
 
@@ -70,16 +83,129 @@ function getCookie(req: Request, name: string): string | undefined {
 }
 
 function checkCredentials(env: Env, user: string, pass: string): boolean {
-  return timingSafeEqual(user, env.AUTH_USER) && timingSafeEqual(pass, env.AUTH_PASS);
+  return !!env.AUTH_PASS && timingSafeEqual(user, env.AUTH_USER) && timingSafeEqual(pass, env.AUTH_PASS);
+}
+
+let clientKeyCache: { raw: string; key: Promise<ClientKey> } | null = null;
+function clientKey(env: Env): Promise<ClientKey> | null {
+  const raw = env.OIDC_CLIENT_PRIVATE_JWK;
+  if (!raw) return null;
+  if (clientKeyCache?.raw !== raw) clientKeyCache = { raw, key: loadClientKey(raw) };
+  return clientKeyCache.key;
+}
+
+async function oidcSettings(env: Env): Promise<OidcSettings | null> {
+  if (!env.OIDC_ISSUER) return null;
+  return {
+    issuer: env.OIDC_ISSUER,
+    clientId: env.OIDC_CLIENT_ID ?? '',
+    clientSecret: env.OIDC_CLIENT_SECRET || undefined,
+    clientKey: (await clientKey(env)) ?? undefined,
+    scopes: env.OIDC_SCOPES || 'openid',
+    users: parseUsers(env.OIDC_USERS),
+  };
 }
 
 /** Names of the required bindings that are missing, so misconfiguration is a clear page, not a 1101. */
 function missingConfig(env: Env): string[] {
   const out: string[] = [];
-  if (!env.AUTH_USER) out.push('AUTH_USER (wrangler.toml [vars])');
-  if (!env.AUTH_PASS) out.push('AUTH_PASS (npx wrangler secret put AUTH_PASS)');
   if (!env.SESSION_SECRET) out.push('SESSION_SECRET (npx wrangler secret put SESSION_SECRET)');
+  if (env.OIDC_ISSUER) {
+    if (!env.OIDC_CLIENT_ID) out.push('OIDC_CLIENT_ID (wrangler.toml [vars])');
+    if (!env.OIDC_USERS) out.push('OIDC_USERS (wrangler.toml [vars], e.g. "<your sub>=maxwell")');
+    else {
+      try {
+        parseUsers(env.OIDC_USERS);
+      } catch (e) {
+        out.push(`OIDC_USERS: ${(e as Error).message}`);
+      }
+    }
+  } else {
+    if (!env.AUTH_USER) out.push('AUTH_USER (wrangler.toml [vars])');
+    if (!env.AUTH_PASS) out.push('AUTH_PASS (npx wrangler secret put AUTH_PASS), or set OIDC_ISSUER to sign in with OpenID Connect');
+  }
   return out;
+}
+
+// ---- OIDC login ----------------------------------------------------------------
+// /login -> OP authorize (state, nonce, PKCE kept in a short-lived signed cookie)
+// /auth/callback -> code exchange, ID token verification, sub -> local user, session cookie.
+
+interface OidcTx { state: string; nonce: string; verifier: string; exp: number }
+
+async function sealTx(env: Env, tx: OidcTx): Promise<string> {
+  const payload = btoa(JSON.stringify(tx)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `${payload}.${await hmac(env.SESSION_SECRET, `tx.${payload}`)}`;
+}
+
+async function openTx(env: Env, raw: string | undefined): Promise<OidcTx | null> {
+  if (!raw) return null;
+  const i = raw.lastIndexOf('.');
+  if (i < 0) return null;
+  const payload = raw.slice(0, i);
+  if (!timingSafeEqual(raw.slice(i + 1), await hmac(env.SESSION_SECRET, `tx.${payload}`))) return null;
+  try {
+    const tx = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as OidcTx;
+    return tx.exp > Date.now() ? tx : null;
+  } catch {
+    return null;
+  }
+}
+
+function redirectUri(url: URL): string {
+  return `${url.origin}/auth/callback`;
+}
+
+async function oidcStart(env: Env, cfg: OidcSettings, url: URL, cookieAttrs: string): Promise<Response> {
+  const disco = await discover(fetch, cfg.issuer);
+  const tx: OidcTx = { state: randomToken(), nonce: randomToken(), verifier: randomToken(48), exp: Date.now() + TX_MAX_AGE * 1000 };
+  const location = authorizeUrl(disco, cfg, redirectUri(url), tx.state, tx.nonce, await pkceChallenge(tx.verifier));
+  return new Response(null, {
+    status: 302,
+    headers: { Location: location, 'Cache-Control': 'no-store', 'Set-Cookie': `${TX_COOKIE}=${await sealTx(env, tx)}; Max-Age=${TX_MAX_AGE}; ${cookieAttrs}` },
+  });
+}
+
+async function oidcCallback(request: Request, env: Env, cfg: OidcSettings, url: URL, cookieAttrs: string): Promise<Response> {
+  const clearTx = `${TX_COOKIE}=; Max-Age=0; ${cookieAttrs}`;
+  const fail = (msg: string, status = 400) => {
+    const res = authErrorPage(msg, status);
+    res.headers.append('Set-Cookie', clearTx);
+    return res;
+  };
+  const opError = url.searchParams.get('error');
+  if (opError) return fail(`The sign-in provider said: ${opError}${url.searchParams.get('error_description') ? ` (${url.searchParams.get('error_description')})` : ''}.`);
+  const tx = await openTx(env, getCookie(request, TX_COOKIE));
+  if (!tx) return fail('That sign-in attempt expired or started in another browser. Try again.');
+  const state = url.searchParams.get('state') ?? '';
+  if (!timingSafeEqual(state, tx.state)) return fail('Sign-in state did not match. Try again.');
+  const code = url.searchParams.get('code');
+  if (!code) return fail('The sign-in provider returned no code.');
+
+  let sub: string;
+  try {
+    const disco = await discover(fetch, cfg.issuer);
+    const idToken = await exchangeCode(fetch, disco, cfg, code, redirectUri(url), tx.verifier);
+    const claims = await verifyIdToken(idToken, { issuer: cfg.issuer, clientId: cfg.clientId, nonce: tx.nonce, jwksUri: disco.jwks_uri, fetch });
+    sub = claims.sub;
+  } catch (e) {
+    console.error('oidc callback', e);
+    return fail(`Sign-in failed: ${(e as Error).message}`, 502);
+  }
+  const user = cfg.users.get(sub);
+  if (!user) {
+    console.warn('oidc: subject not in OIDC_USERS', sub);
+    return fail(`This account (sub ${sub}) is not allowed to use Five Three One.`, 403);
+  }
+  const days = Number(env.SESSION_DAYS ?? '30');
+  const headers = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
+  headers.append('Set-Cookie', `${COOKIE}=${await makeSession(env, user)}; Max-Age=${days * 86400}; ${cookieAttrs}`);
+  headers.append('Set-Cookie', clearTx);
+  return new Response(null, { status: 303, headers });
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
 function configErrorPage(missing: string[]): Response {
@@ -162,6 +288,28 @@ button{min-height:52px;border:0;border-radius:10px;background:#4d8be6;color:#0d1
   return new Response(html, { status: error ? 401 : 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+function authErrorPage(message: string, status: number): Response {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Sign in · Five Three One</title>
+<meta name="theme-color" content="#14161b">
+<style>
+:root{color-scheme:dark light}
+body{margin:0;min-height:100vh;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);display:grid;place-items:center;background:#14161b;color:#e8e6df;font:17px/1.4 -apple-system,'Segoe UI',system-ui,sans-serif}
+@media (prefers-color-scheme:light){body{background:#f3f2ee;color:#1b1d22}}
+main{width:min(360px,90vw);display:flex;flex-direction:column;gap:16px}
+h1{font-size:34px;line-height:1;margin:0;text-transform:uppercase;letter-spacing:.01em;font-family:'Arial Narrow','Helvetica Neue',sans-serif}
+p{margin:0;overflow-wrap:anywhere}
+a{display:flex;align-items:center;justify-content:center;min-height:52px;border-radius:10px;background:#4d8be6;color:#0d1117;font-weight:600;text-transform:uppercase;letter-spacing:.04em;text-decoration:none}
+</style></head><body>
+<main>
+  <h1>Five Three One</h1>
+  <p>${escapeHtml(message)}</p>
+  <a href="/login">Try again</a>
+</main></body></html>`;
+  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const missing = missingConfig(env);
@@ -179,6 +327,27 @@ async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const secure = url.protocol === 'https:';
   const cookieAttrs = `Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+
+  // Public half of the client signing key, for the OP to verify private_key_jwt assertions.
+  if (url.pathname === '/.well-known/jwks.json') {
+    const k = clientKey(env);
+    const keys = k ? [(await k).publicJwk] : [];
+    return new Response(JSON.stringify({ keys }), {
+      headers: { 'Content-Type': 'application/jwk-set+json', 'Cache-Control': 'public, max-age=300', 'Access-Control-Allow-Origin': '*' },
+    });
+  }
+
+  const oidc = await oidcSettings(env);
+  if (oidc) {
+    if (url.pathname === '/login') {
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
+      return oidcStart(env, oidc, url, cookieAttrs);
+    }
+    if (url.pathname === '/auth/callback') {
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
+      return oidcCallback(request, env, oidc, url, cookieAttrs);
+    }
+  }
 
   if (url.pathname === '/login') {
     if (request.method === 'GET') return loginPage();
